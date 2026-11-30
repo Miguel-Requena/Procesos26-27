@@ -1,6 +1,8 @@
 const { randomUUID } = require("node:crypto");
 const { hoyMadrid } = require("./solicitudes");
 function error(mensaje, estado = 409) { return Object.assign(new Error(mensaje), { estado }); }
+// Si la cuenta deja de ser conductor activo, actualizarRuta la rechaza y la ruta se queda sin poder completarse.
+function conductorConRutaActiva() { return error("El conductor tiene una ruta activa. Espera a que complete la última entrega antes de cambiar su perfil o darlo de baja."); }
 function validar(entrada) {
     if (!entrada || typeof entrada !== "object" || Array.isArray(entrada)) throw error("Introduce los datos de la ruta", 400);
     const { fecha, vehiculoId, conductorRecursoId, solicitudes } = entrada;
@@ -83,4 +85,4 @@ function publicaConductor(ruta) {
     const {operaciones,responsableId,conductorId,conductorRecursoId,...publica} = ruta;
     return {...publica,revision:ruta.revision || 0,conductor:{nombre:ruta.conductor?.nombre || ""}};
 }
-module.exports = { entregaCompleta, validar, construir, planificada, error, validarActualizacion, actualizar, publicaConductor };
+module.exports = { entregaCompleta, validar, construir, planificada, error, conductorConRutaActiva, validarActualizacion, actualizar, publicaConductor };
