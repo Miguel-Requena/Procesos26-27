@@ -107,7 +107,7 @@ node servidor/asignar-perfil.js correo-de-administracion@example.com administrad
 
 El comando admite `cliente`, `conductor` y `administrador`; no crea cuentas ni confirma correos. Rechaza cuentas pendientes o eliminadas. También puede gestionarse el rol directamente en Atlas por el responsable de la base. No existe un endpoint público de promoción a administrador.
 
-El servidor consulta la cuenta en cada petición: revocar un rol o eliminar una cuenta invalida su acceso incluso con sesión abierta. Un cliente o conductor solo puede eliminar su propia cuenta; administración puede gestionar otras cuentas. La eliminación lógica impide volver a entrar.
+El servidor consulta la cuenta en cada petición: revocar un rol o eliminar una cuenta invalida su acceso incluso con sesión abierta. Un cliente o conductor solo puede eliminar su propia cuenta; administración puede gestionar otras cuentas. La eliminación lógica impide volver a entrar. Un conductor con una ruta activa no puede volver a cliente ni darse de baja hasta completar la última entrega: el servidor responde 409 y la comprobación comparte transacción con la planificación.
 
 Las sesiones duran 8 horas, usan cookies HttpOnly/SameSite y persisten en MongoDB con el token almacenado como hash. Los intentos OAuth y las pruebas de vinculación persisten, caducan a los 10 minutos y se consumen atómicamente una sola vez. Reiniciar Cloud Run o escalar a cero no pierde estos datos. Los límites de envío y login son por proceso y el despliegue mantiene un máximo de una instancia. Los logs de aplicación omiten correos, claves y tokens.
 
