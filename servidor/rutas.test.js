@@ -122,3 +122,34 @@ test("P22: endpoints protegidos permiten guardar y consultar el itinerario orden
         assert.equal((await fetch(base+"/administracion/rutas",{method:"POST",headers:otro,body:JSON.stringify(e.entrada)})).status,403);
     } finally { await new Promise(resolve=>server.close(resolve)); }
 });
+test("P22: un conductor con ruta activa no pasa a cliente ni se da de baja hasta completarla",async()=>{
+    const e=await escenario(),ruta=await logica.planificarRuta(e.entrada,e.admin);
+    await assert.rejects(logica.cambiarPerfilEquipo(e.conductor.id,"cliente",e.admin),error=>error.estado===409 && error.message.includes("ruta activa"));
+    await assert.rejects(logica.eliminarUsuario(e.conductor.id,e.admin),{estado:409});
+    await assert.rejects(logica.eliminarUsuario(e.conductor.id,e.conductor),{estado:409});
+    const cuenta=await datos.buscarPorId(e.conductor.id);assert.equal(cuenta.rol,"conductor");assert.equal(cuenta.activo,true);
+    assert.equal((await logica.cambiarPerfilEquipo(e.conductor2.id,"cliente",e.admin)).rol,"cliente");
+    let actual=await logica.consultarRutaConductor(ruta.id,e.conductor,{accion:"iniciar",revision:0,clave:"iniciar-ruta-activa-01"});
+    for (const [i,solicitudId] of e.entrada.solicitudes.entries()) {
+        await assert.rejects(logica.cambiarPerfilEquipo(e.conductor.id,"cliente",e.admin),{estado:409});
+        actual=await logica.consultarRutaConductor(ruta.id,e.conductor,{accion:"entregar",revision:actual.revision,clave:`entregar-ruta-activa-0${i}`,solicitudId});
+    }
+    assert.equal(actual.estado,"completada");
+    assert.equal((await logica.cambiarPerfilEquipo(e.conductor.id,"cliente",e.admin)).rol,"cliente");
+    assert.equal((await logica.cambiarPerfilEquipo(e.conductor.id,"conductor",e.admin)).rol,"conductor");
+    assert.equal((await logica.eliminarUsuario(e.conductor.id,e.conductor)).activo,false);
+});
+test("P22: la API responde 409 al cambiar de perfil o dar de baja a un conductor con ruta activa",async()=>{
+    const e=await escenario(),app=require("./api"),{once}=require("node:events"),server=app.listen(0,"127.0.0.1");await once(server,"listening");
+    const base=`http://127.0.0.1:${server.address().port}/api`;
+    try {
+        await logica.planificarRuta(e.entrada,e.admin);
+        const r=await fetch(base+"/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({email:e.admin.email,clave:"clave-prueba"})});
+        const headers={cookie:r.headers.getSetCookie().find(c=>c.startsWith("sesion=")).split(";")[0],"Content-Type":"application/json"};
+        const perfil=await fetch(`${base}/usuarios/${e.conductor.id}/perfil`,{method:"PATCH",headers,body:JSON.stringify({rol:"cliente"})});
+        assert.equal(perfil.status,409);assert.match((await perfil.json()).error,/ruta activa/);
+        const baja=await fetch(`${base}/usuarios/${e.conductor.id}`,{method:"DELETE",headers});
+        assert.equal(baja.status,409);assert.match((await baja.json()).error,/ruta activa/);
+        assert.equal((await datos.buscarPorId(e.conductor.id)).rol,"conductor");
+    } finally { await new Promise(resolve=>server.close(resolve)); }
+});

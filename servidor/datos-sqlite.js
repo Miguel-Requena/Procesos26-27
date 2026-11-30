@@ -95,9 +95,18 @@ function vincularGoogle(id, sub) {
     db.prepare("INSERT OR IGNORE INTO identidades VALUES (?, ?)").run(sub, id);
     return db.prepare("SELECT usuarioId FROM identidades WHERE sub=?").get(sub)?.usuarioId === id;
 }
+// Las reservas del conductor se borran al completar la ruta: si queda alguna, la ruta sigue activa.
+function sinRutaActiva(id, operacion) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+        if (db.prepare("SELECT 1 FROM reservas_rutas WHERE tipo='conductor' AND recursoId=? LIMIT 1").get(String(Number(id)))) throw require("./rutas").conductorConRutaActiva();
+        const resultado = operacion();
+        db.exec("COMMIT"); return resultado;
+    } catch (error) { db.exec("ROLLBACK"); throw error; }
+}
 function desactivar(id) {
     if (!buscarPorId(id)) throw new Error("Usuario no encontrado");
-    db.prepare("UPDATE usuarios SET activo = 0, eliminado = 1 WHERE id = ?").run(Number(id));
+    sinRutaActiva(id, () => db.prepare("UPDATE usuarios SET activo = 0, eliminado = 1 WHERE id = ?").run(Number(id)));
     return buscarPorId(id);
 }
 function asignarRol(id, rol) {
@@ -112,7 +121,8 @@ db.exec(`CREATE TABLE IF NOT EXISTS transportes (
     PRIMARY KEY(tipo,id));`);
 function asignarPerfilEquipo(id, rol) {
     if (!["cliente", "conductor"].includes(rol)) throw new Error("Rol inválido");
-    const resultado = db.prepare("UPDATE usuarios SET rol=? WHERE id=? AND confirmado=1 AND eliminado=0 AND rol IN ('cliente','conductor')").run(rol, Number(id));
+    const cambiar = () => db.prepare("UPDATE usuarios SET rol=? WHERE id=? AND confirmado=1 AND eliminado=0 AND rol IN ('cliente','conductor')").run(rol, Number(id));
+    const resultado = rol === "cliente" ? sinRutaActiva(id, cambiar) : cambiar();
     return resultado.changes ? buscarPorId(id) : undefined;
 }
 function consultarTransportes(tipo, propietarioId, id) {

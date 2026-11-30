@@ -99,11 +99,25 @@ async function vincularGoogle(id, sub) {
         } catch (error) { if (error.code === 11000) return false; throw error; }
     });
 }
+// Comprueba en la misma transacción que el conductor no tiene rutas activas. La escritura incrementa
+// versionPlanificacion igual que planificarRuta: si coinciden, MongoDB reintenta una de ellas y se revalida.
+async function sinRutaActiva(id, operacion) {
+    return ejecutar(async () => {
+        const session = client.startSession();
+        try {
+            return await session.withTransaction(async () => {
+                const opciones = { session };
+                if (await db.collection("rutas").findOne({ conductorId: Number(id), activa: true }, { ...opciones, projection: { _id: 1 } })) throw require("./rutas").conductorConRutaActiva();
+                return operacion(opciones);
+            }, { readConcern: { level: "snapshot" }, writeConcern: { w: "majority" }, maxCommitTimeMS: 15000 });
+        } finally { await session.endSession(); }
+    });
+}
 async function desactivar(id) {
     if (!Number.isSafeInteger(Number(id))) throw new Error("Usuario no encontrado");
-    return ejecutar(async () => {
+    return sinRutaActiva(id, async opciones => {
         const documento = await usuarios.findOneAndUpdate({ id: Number(id) },
-            { $set: { eliminado: true } }, { returnDocument: "after", includeResultMetadata: false });
+            { $set: { eliminado: true }, $inc: { versionPlanificacion: 1 } }, { ...opciones, returnDocument: "after", includeResultMetadata: false });
         if (!documento) throw new Error("Usuario no encontrado");
         return convertir(documento);
     });
@@ -119,9 +133,11 @@ async function asignarRol(id, rol) {
 }
 async function asignarPerfilEquipo(id, rol) {
     if (!["cliente", "conductor"].includes(rol)) throw new Error("Rol inválido");
-    return ejecutar(async () => convertir(await usuarios.findOneAndUpdate(
-        { id: Number(id), confirmado: true, eliminado: false, rol: { $in: ["cliente", "conductor"] } },
-        { $set: { rol } }, { returnDocument: "after", includeResultMetadata: false })));
+    const filtro = { id: Number(id), confirmado: true, eliminado: false, rol: { $in: ["cliente", "conductor"] } };
+    if (rol === "conductor") return ejecutar(async () => convertir(await usuarios.findOneAndUpdate(
+        filtro, { $set: { rol } }, { returnDocument: "after", includeResultMetadata: false })));
+    return sinRutaActiva(id, async opciones => convertir(await usuarios.findOneAndUpdate(
+        filtro, { $set: { rol }, $inc: { versionPlanificacion: 1 } }, { ...opciones, returnDocument: "after", includeResultMetadata: false })));
 }
 async function consultarTransportes(tipo, propietarioId, id) {
     const propietario = tipo === "solicitudes" ? "clienteId" : "conductorId";

@@ -2,23 +2,24 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { spawnSync } = require("node:child_process");
 
-test("P22 MongoDB: transacciones, conflictos simultáneos, rollback e itinerario persistente", {
-    skip: !process.env.MONGODB_TEST_URL, timeout: 90000
-}, () => {
+function ejecutar(codigo) {
     const uri = new URL(process.env.MONGODB_TEST_URL);
     assert.ok(["localhost","127.0.0.1"].includes(uri.hostname));
     assert.ok(uri.pathname.startsWith("/pruebas_"));
-    function ejecutar(codigo) {
-        const r = spawnSync(process.execPath,["-e",`(async()=>{
-            const assert=require('node:assert/strict'),logica=require('./logica'),datos=require('./datos');
-            const {MongoClient}=require('mongodb');const manual=new MongoClient(process.env.DATABASE_URL);
-            try {await manual.connect();const db=manual.db();${codigo}}
-            finally {await manual.close();await datos.cerrar();}
-        })().catch(e=>{console.error(e.stack);process.exitCode=1;});`],{
-            cwd:__dirname,timeout:40000,encoding:"utf8",env:{...process.env,DATABASE_URL:process.env.MONGODB_TEST_URL,NODE_ENV:"test"}
-        });
-        assert.equal(r.status,0,r.stderr);return r.stdout.trim();
-    }
+    const r = spawnSync(process.execPath,["-e",`(async()=>{
+        const assert=require('node:assert/strict'),logica=require('./logica'),datos=require('./datos');
+        const {MongoClient}=require('mongodb');const manual=new MongoClient(process.env.DATABASE_URL);
+        try {await manual.connect();const db=manual.db();${codigo}}
+        finally {await manual.close();await datos.cerrar();}
+    })().catch(e=>{console.error(e.stack);process.exitCode=1;});`],{
+        cwd:__dirname,timeout:40000,encoding:"utf8",env:{...process.env,DATABASE_URL:process.env.MONGODB_TEST_URL,NODE_ENV:"test"}
+    });
+    assert.equal(r.status,0,r.stderr);return r.stdout.trim();
+}
+
+test("P22 MongoDB: transacciones, conflictos simultáneos, rollback e itinerario persistente", {
+    skip: !process.env.MONGODB_TEST_URL, timeout: 90000
+}, () => {
     const rutaId = ejecutar(`
         const prefijo='p22-'+require('node:crypto').randomUUID();
         async function cuenta(nombre,rol) {
@@ -105,5 +106,54 @@ test("P22 MongoDB: transacciones, conflictos simultáneos, rollback e itinerario
         const ruta=await datos.detalleRuta(${JSON.stringify(rutaId)});
         assert.equal(ruta.estado,'completada'); assert.equal(ruta.activa,false);
         for(const p of ruta.paradas) assert.equal((await datos.detalleSolicitud(undefined,p.solicitudId)).estado,'completada');
+    `);
+});
+
+test("P22 MongoDB: un conductor con ruta activa no cambia de perfil ni se da de baja, ni siquiera en paralelo", {
+    skip: !process.env.MONGODB_TEST_URL, timeout: 90000
+}, () => {
+    ejecutar(`
+        const prefijo='activa-'+require('node:crypto').randomUUID();
+        async function cuenta(nombre,rol) {
+            const u=await logica.registrarUsuario(nombre+'-'+prefijo+'@example.com','clave-prueba');
+            await db.collection('usuarios').updateOne({id:u.id},{$set:{confirmado:true,rol}});return datos.buscarPorId(u.id);
+        }
+        const admin=await cuenta('admin','administrador'),cliente=await cuenta('cliente','cliente');
+        const vehiculo=await logica.gestionarRecursos('vehiculos',admin,{matricula:'ACT'+admin.id+'V',tipoVehiculo:'Camión',capacidad:80,unidadCapacidad:'m³',sede:'Yecla',activo:true,disponible:true});
+        let n=0;
+        async function aceptada() {
+            const {solicitud:s}=await logica.crearSolicitud({fabricante:'Fábrica',origen:'Industria 1',fecha:'2099-12-01',destinatario:'Tienda',destino:'Entrega '+n,localidadEntrega:'Rubí',codigoPostalEntrega:'08191',contactoEntrega:{nombre:'Ana',telefono:'612345678'},contactoRecogida:{nombre:'Eva',telefono:'623456789'},mobiliario:[{descripcion:'Sofá',cantidad:2,unidad:'bultos'}]},prefijo+'-s'+(n++),cliente);
+            return logica.revisarSolicitud(s.id,{accion:'aceptar',revision:0},admin);
+        }
+        async function conductor(nombre) {
+            const c=await cuenta(nombre,'conductor');
+            return {c,recurso:await logica.gestionarRecursos('conductores',admin,{usuarioId:c.id,sede:'Yecla',activo:true,disponible:true})};
+        }
+
+        const {c,recurso}=await conductor('conductor'),solicitud=await aceptada();
+        const ruta=await logica.planificarRuta({fecha:'2099-11-20',sede:'Yecla',vehiculoId:vehiculo.id,conductorRecursoId:recurso.id,solicitudes:[solicitud.id]},admin);
+        await assert.rejects(logica.cambiarPerfilEquipo(c.id,'cliente',admin),e=>e.estado===409 && e.message.includes('ruta activa'));
+        await assert.rejects(logica.eliminarUsuario(c.id,admin),{estado:409});
+        await assert.rejects(logica.eliminarUsuario(c.id,c),{estado:409});
+        const intacta=await datos.buscarPorId(c.id);assert.equal(intacta.rol,'conductor');assert.equal(intacta.activo,true);
+
+        let actual=await logica.consultarRutaConductor(ruta.id,c,{accion:'iniciar',revision:0,clave:'mongo-activa-inicio-001'});
+        await assert.rejects(logica.cambiarPerfilEquipo(c.id,'cliente',admin),{estado:409});
+        actual=await logica.consultarRutaConductor(ruta.id,c,{accion:'entregar',revision:actual.revision,solicitudId:solicitud.id,clave:'mongo-activa-entrega-001'});
+        assert.equal(actual.activa,false);
+        assert.equal((await logica.cambiarPerfilEquipo(c.id,'cliente',admin)).rol,'cliente');
+        assert.equal((await logica.cambiarPerfilEquipo(c.id,'conductor',admin)).rol,'conductor');
+        assert.equal((await logica.eliminarUsuario(c.id,c)).activo,false);
+
+        // Planificar y retirar el perfil a la vez: nunca queda una ruta activa de una cuenta que ya no es conductor.
+        for (let i=0;i<5;i++) {
+            const otro=await conductor('carrera'+i),s=await aceptada();
+            await Promise.allSettled([
+                logica.planificarRuta({fecha:'2099-11-2'+(i+1),sede:'Yecla',vehiculoId:vehiculo.id,conductorRecursoId:otro.recurso.id,solicitudes:[s.id]},admin),
+                logica.cambiarPerfilEquipo(otro.c.id,'cliente',admin)]);
+            const final=await datos.buscarPorId(otro.c.id),activas=await db.collection('rutas').countDocuments({conductorId:otro.c.id,activa:true});
+            assert.ok(final.rol==='conductor' ? activas===1 : activas===0, 'rol '+final.rol+' con '+activas+' rutas activas');
+            assert.equal((await datos.detalleSolicitud(undefined,s.id)).estado,activas ? 'planificada' : 'aceptada');
+        }
     `);
 });
