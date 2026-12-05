@@ -18,6 +18,9 @@ function construir(entrada, vehiculo, conductor, cuenta, solicitudes, responsabl
     if (solicitudes.some(s => !s || s.estado !== "aceptada")) throw error("Todas las solicitudes deben seguir aceptadas y sin planificar");
     const incompleta = solicitudes.find(s => !entregaCompleta(s));
     if (incompleta) throw error(`La solicitud ${incompleta.referencia || incompleta.id} no tiene los datos de entrega completos. Usa una solicitud con destinatario, dirección, localidad, código postal y contacto de entrega.`);
+    // La ruta no puede salir antes del día que pidió el cliente
+    const posterior = solicitudes.find(s => typeof s.fecha === "string" && s.fecha > entrada.fecha);
+    if (posterior) throw error(`La solicitud ${posterior.referencia || posterior.id} está pedida para el ${posterior.fecha}. Elige una fecha de ruta igual o posterior.`);
     const id = randomUUID(), creadaEn = new Date().toISOString();
     return { id, referencia: `RT-${id.slice(0,8).toUpperCase()}`, fecha: entrada.fecha, sede: entrada.sede, origen: entrada.sede,
         destino: solicitudes.at(-1).localidadEntrega, estado: "planificada", activa: true, creadaEn, responsableId,

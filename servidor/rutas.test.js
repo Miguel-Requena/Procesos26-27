@@ -93,6 +93,16 @@ test("P22: rechaza recursos inactivos, no disponibles, de otra sede o con cuenta
     await datos.asignarRol(e.conductor.id,"conductor");await datos.desactivar(e.conductor.id);await assert.rejects(logica.planificarRuta(e.entrada,e.admin),{estado:409});
     assert.equal((await logica.consultarTransportes("rutas",e.admin)).length,0);
 });
+test("P22: la ruta no puede salir antes de la fecha solicitada por el cliente",async()=>{
+    const e=await escenario();
+    // Las solicitudes del escenario están pedidas para el 2099-12-01
+    await assert.rejects(logica.planificarRuta({...e.entrada,fecha:"2099-11-30"},e.admin),
+        error=>error.estado===409 && error.message.includes(e.solicitudes[1].referencia) && error.message.includes("2099-12-01"));
+    for (const s of e.solicitudes) assert.equal((await datos.detalleSolicitud(undefined,s.id)).estado,"aceptada");
+    assert.equal((await logica.consultarTransportes("rutas",e.admin)).length,0);
+    const mismoDia=await logica.planificarRuta({...e.entrada,fecha:"2099-12-01"},e.admin);
+    assert.equal(mismoDia.fecha,"2099-12-01");
+});
 test("P22: solicitud pendiente o inexistente impide toda la ruta",async()=>{
     const e=await escenario();
     await datos.configurarTransportePrueba("solicitudes",{id:"pendiente",clienteId:e.cliente.id,referencia:"ANTIGUA",origen:"Yecla",destino:"Rubí",fecha:"2099-12-15",estado:"pendiente_recogida"});

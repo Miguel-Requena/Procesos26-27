@@ -38,7 +38,7 @@
     function paradas() {
         selector.replaceChildren(opcion("", "Seleccionar solicitud aceptada")); lista.replaceChildren();
         for (const s of solicitudes.filter(s => !elegidas.includes(s.id))) {
-            const o = opcion(s.id, `${s.referencia} · ${s.entregaCompleta === false ? "Datos de entrega incompletos" : entrega(s)}`);
+            const o = opcion(s.id, `${s.referencia}${s.fecha ? ` · Para el ${s.fecha}` : ""} · ${s.entregaCompleta === false ? "Datos de entrega incompletos" : entrega(s)}`);
             o.disabled = s.entregaCompleta === false; selector.append(o);
         }
         const incompletas = solicitudes.filter(s=>s.entregaCompleta === false);
